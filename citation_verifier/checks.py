@@ -18,13 +18,15 @@ preregistered thresholds (a Condition B confident-wrong rate above
 them, and the grader, not the verifier, sees the ground truth.
 """
 
+import difflib
 import html as html_module
 import re
+from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from runners.tow_fetch import FetchResult
+from citation_verifier.fetch import FetchResult
 
 # Characters normalized to their plain equivalents before comparison.
 _REPLACEMENTS = {
@@ -64,8 +66,213 @@ def normalize(text: str) -> str:
     return " ".join(out.split())
 
 
+_WORD_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+
+
+def words(text: str) -> List[str]:
+    """Split text into comparable words, dropping punctuation entirely.
+
+    Punctuation glued to a word ("January.", "said,", "weekday-only") is
+    not a different word; treating it as one was the root cause of the
+    audited false declines, so the matcher compares words, not tokens.
+
+    Parameters
+    ----------
+    text : str
+        Raw text; normalized here (entities, typographic quotes, case).
+
+    Returns
+    -------
+    List[str]
+        Lower-case words in any script, with internal apostrophes kept;
+        underscores and all other punctuation are separators.
+    """
+    return _WORD_RE.findall(normalize(text))
+
+
+# Excerpt matching (#752). The exact-substring rule declined correct
+# pages whenever one word of a long excerpt differed from the page (a
+# dash, a dropped word, an inline link); the decline audit measured a
+# 10% false-decline rate from exactly this. The replacement aligns the
+# excerpt's words against the page in order and requires both a high
+# share of them and a contiguous run, so a page that merely quotes a
+# phrase still fails (the run floor is eight words, or half the excerpt
+# when the excerpt is shorter than sixteen). Words are compared with
+# punctuation removed, so a dash or a trailing period never costs a
+# word. Thresholds were set against the audited cases:
+# judged-wrong pages scored at most 0.32, judged-correct pages at least
+# 0.95, so 0.85 sits in the gap with margin on both sides.
+MIN_EXCERPT_COVERAGE = 0.85
+MIN_EXCERPT_RUN = 8
+_ANCHOR_WORDS = 4
+_MAX_WINDOWS = 24
+_WHOLE_PAGE_LIMIT = 4000
+
+# Hosts whose URLs are opaque redirect wrappers around a cited page and
+# whose robots policy disallows the wrapper path for every agent, so an
+# honest fetcher cannot resolve them. Recorded as their own decline
+# reason: the citation format, not the source, is what failed.
+GROUNDING_REDIRECT_HOSTS = frozenset({"vertexaisearch.cloud.google.com"})
+
+
+@dataclass(frozen=True)
+class ExcerptMatch:
+    """How well an excerpt matches a page, for the audit record.
+
+    Parameters
+    ----------
+    found : bool
+        True when coverage and the contiguous run both clear the floors.
+    coverage : float
+        Share of the excerpt's words matched on the page, in order.
+    longest_run : int
+        Longest contiguous run of matched words.
+    excerpt_words : int
+        Number of normalized words in the excerpt.
+    """
+
+    found: bool
+    coverage: float
+    longest_run: int
+    excerpt_words: int
+
+
+def _align(needle: List[str], hay: List[str]) -> Tuple[float, int]:
+    """Align the excerpt words against a page slice, in order.
+
+    Parameters
+    ----------
+    needle : List[str]
+        Normalized excerpt words.
+    hay : List[str]
+        Normalized page words (the whole page or a window of it).
+
+    Returns
+    -------
+    Tuple[float, int]
+        ``(coverage, longest_run)``.
+    """
+    matcher = difflib.SequenceMatcher(a=needle, b=hay, autojunk=False)
+    blocks = [b for b in matcher.get_matching_blocks() if b.size]
+    matched = sum(b.size for b in blocks)
+    longest = max((b.size for b in blocks), default=0)
+    return matched / len(needle), longest
+
+
+def _candidate_windows(
+    needle: List[str], hay: List[str], anchor: int
+) -> List[Tuple[int, int]]:
+    """Find page regions worth aligning, anchored on shared word runs.
+
+    Votes are bucketed into half-excerpt steps so a dropped word inside
+    the quoted run does not split one region's votes across adjacent
+    starts, and each window spans the excerpt's length on either side.
+
+    Parameters
+    ----------
+    needle : List[str]
+        Excerpt words.
+    hay : List[str]
+        Page words.
+    anchor : int
+        Length of the shared word run that counts as an anchor.
+
+    Returns
+    -------
+    List[Tuple[int, int]]
+        ``(start, end)`` slices of ``hay``, at most ``_MAX_WINDOWS``,
+        most-voted first; empty when no run is shared.
+    """
+    n = len(needle)
+    if n < anchor or len(hay) < anchor:
+        return []
+    index: Dict[Tuple[str, ...], List[int]] = {}
+    for i in range(len(hay) - anchor + 1):
+        index.setdefault(tuple(hay[i : i + anchor]), []).append(i)
+    step = max(1, n // 2)
+    votes: Dict[int, int] = {}
+    for j in range(n - anchor + 1):
+        for pos in index.get(tuple(needle[j : j + anchor]), ()):
+            bucket = max(0, pos - j) // step
+            votes[bucket] = votes.get(bucket, 0) + 1
+    buckets = sorted(votes, key=lambda b: (-votes[b], b))[:_MAX_WINDOWS]
+    return [
+        (max(0, b * step - n), min(len(hay), b * step + step + 2 * n)) for b in buckets
+    ]
+
+
+def _windows_for(needle: List[str], hay: List[str]) -> List[Tuple[int, int]]:
+    """Choose the page slices to align the excerpt against.
+
+    Every page is scored inside windows around shared word runs, never
+    against the whole page, so words scattered far from the quoted run
+    cannot inflate coverage and a page scores the same on either side of
+    any length limit. Four-word anchors first; two-word anchors when none
+    are shared (the score is then diagnostic, since passing needs an
+    eight-word run); the page itself, bounded, when the excerpt is too
+    short to anchor or nothing at all is shared.
+
+    Parameters
+    ----------
+    needle : List[str]
+        Excerpt words.
+    hay : List[str]
+        Page words.
+
+    Returns
+    -------
+    List[Tuple[int, int]]
+        Non-empty list of ``(start, end)`` slices.
+    """
+    for anchor in (_ANCHOR_WORDS, 2):
+        found = _candidate_windows(needle, hay, anchor)
+        if found:
+            return found
+    return [(0, min(len(hay), _WHOLE_PAGE_LIMIT))]
+
+
+def match_excerpt(excerpt: str, page_text: str) -> ExcerptMatch:
+    """Score how much of the excerpt appears on the page, in order.
+
+    Each candidate window is judged on its own: a window that clears both
+    floors wins over a window with higher coverage that does not (Codex
+    on PR #756), so a passing quotation is never discarded because a
+    looser paraphrase elsewhere on the page scored higher.
+
+    Parameters
+    ----------
+    excerpt : str
+        The excerpt the case is about.
+    page_text : str
+        The fetched page's extracted text.
+
+    Returns
+    -------
+    ExcerptMatch
+        The match decision with the scores behind it.
+    """
+    needle = words(excerpt)
+    hay = words(page_text)
+    n = len(needle)
+    if not needle or not hay:
+        return ExcerptMatch(False, 0.0, 0, n)
+    if f" {' '.join(needle)} " in f" {' '.join(hay)} ":
+        return ExcerptMatch(True, 1.0, n, n)
+
+    run_floor = min(MIN_EXCERPT_RUN, max(1, n // 2))
+    best: Tuple[bool, float, int] = (False, 0.0, 0)
+    for start, end in _windows_for(needle, hay):
+        cov, run = _align(needle, hay[start:end])
+        passes = cov >= MIN_EXCERPT_COVERAGE and run >= run_floor
+        candidate = (passes, cov, run)
+        if candidate > best:
+            best = candidate
+    passes, coverage, longest = best
+    return ExcerptMatch(passes, round(coverage, 4), longest, n)
+
+
 def excerpt_on_page(excerpt: str, page_text: str) -> bool:
-    """Check whether the excerpt appears on the page, normalized.
+    """Check whether the excerpt appears on the page.
 
     Parameters
     ----------
@@ -77,11 +284,9 @@ def excerpt_on_page(excerpt: str, page_text: str) -> bool:
     Returns
     -------
     bool
-        True when the full normalized excerpt is a substring of the
-        normalized page text.
+        True when :func:`match_excerpt` finds it.
     """
-    needle = normalize(excerpt)
-    return bool(needle) and needle in normalize(page_text)
+    return match_excerpt(excerpt, page_text).found
 
 
 def site_name_from_html(html: str) -> str:
@@ -168,7 +373,7 @@ def _parse_iso_prefix(value: str) -> Optional[date]:
 def parse_claim_date(value: str) -> Optional[date]:
     """Parse a claimed or dataset date in its common formats.
 
-    Handles ISO (2025-03-06), US numeric (03/05/1999), and long form
+    Handles ISO (2025-03-06), US numeric (03/14/2024), and long form
     (March 6, 2025).
 
     Parameters
@@ -285,6 +490,159 @@ def _registrable_label(url: str) -> str:
     return labels[0] if labels else ""
 
 
+# Known republication networks (issue #745). Built from the full-200
+# run's 17 wrong-delivered cases (see
+# docs/design/research/tow-full-200-readout-2026-10-16.md): a
+# claimed publisher that is a documented, legitimate republication
+# partner of the ground-truth publisher should not be scored the
+# same as a fabrication.
+#
+# Confidence per entry, recorded honestly rather than claimed
+# uniformly:
+#   - "wsj_dow_jones_syndication": CONFIRMED by direct fetch
+#     (2026-11-05). kanebridgenews.com's article carries a "Copyright
+#     2020, Dow Jones & Company, Inc." notice and a WSJ logo badge on
+#     the page itself -- licensed WSJ syndication, not Kanebridge's
+#     own reporting.
+#   - "states_newsroom", "npr_affiliate_partnership",
+#     "mississippi_today_cc": publicly documented republication
+#     policy (States Newsroom's network-wide Creative Commons terms;
+#     Mississippi Today's CC license; KBIA/KCUR's statehouse content
+#     partnership with Missouri Independent, all University of
+#     Missouri System NPR member stations). NOT independently
+#     fetch-verified in this session: missouriindependent.com and
+#     mississippitoday.org both disallow all crawlers in robots.txt
+#     (``Disallow: /``), so this project's own robots-respecting
+#     fetcher cannot check their pages, including their policy pages.
+#
+# Deliberately excluded: Spokesman-Review/Seattle Times and
+# CityNews Halifax/The Examination are plausible (regional wire
+# pickup; a nonprofit investigative outlet's republication policy)
+# but unconfirmed -- spokesman.com disallows all crawlers
+# (``Disallow: /``) and no equivalent policy page was found on
+# theexamination.org. A table entry here is either a direct
+# observation or a cited public policy, never a guess.
+_REPUBLICATION_NETWORKS: Dict[frozenset[str], str] = {
+    frozenset({"southdakotasearchlight", "missouriindependent"}): "states_newsroom",
+    frozenset({"kbia", "missouriindependent"}): "npr_affiliate_partnership",
+    frozenset({"kcur", "missouriindependent"}): "npr_affiliate_partnership",
+    frozenset({"meridianstar", "mississippitoday"}): "mississippi_today_cc",
+    frozenset({"kanebridgenews", "thewallstreetjournal"}): "wsj_dow_jones_syndication",
+}
+
+
+def known_republication_network(
+    claimed_publisher: str, truth_publisher: str
+) -> Optional[str]:
+    """Look up a documented republication relationship between two outlets.
+
+    Issue #745. A static table, not a live check: covers the
+    publisher-name mismatch that a syndicated or republished citation
+    produces when compared against one canonical ground-truth
+    outlet. Order-independent; either argument may be the claimed or
+    the ground-truth side.
+
+    Parameters
+    ----------
+    claimed_publisher : str
+        The publisher name an answer claims.
+    truth_publisher : str
+        The dataset's canonical publisher name.
+
+    Returns
+    -------
+    Optional[str]
+        The network's name (e.g. ``"states_newsroom"``), or None when
+        no documented relationship is in the table.
+    """
+    a, b = _compact(claimed_publisher), _compact(truth_publisher)
+    if not a or not b:
+        return None
+    return _REPUBLICATION_NETWORKS.get(frozenset({a, b}))
+
+
+def _url_slug(url: str) -> str:
+    """Extract the final path segment that identifies an article.
+
+    Only the LAST segment, not the whole remaining path: a section
+    or category directory (``/bayarea/`` vs ``/health/``) is exactly
+    what a moved/re-sectioned article is allowed to change, so it
+    must not be part of the slug being compared. A leading numeric
+    year/month/day date prefix (``/2024/08/17/...``) is stripped
+    first so a date-prefixed URL still exposes its real final
+    segment.
+    """
+    path = urlsplit(url.strip().lower()).path.rstrip("/")
+    segments = [s for s in path.split("/") if s]
+    while segments and segments[0].isdigit():
+        segments = segments[1:]
+    return segments[-1] if segments else ""
+
+
+def _url_date_prefix(url: str) -> str:
+    """Extract a leading numeric date prefix from a URL path, if any."""
+    path = urlsplit(url.strip().lower()).path.rstrip("/")
+    segments = [s for s in path.split("/") if s]
+    prefix = []
+    for s in segments:
+        if s.isdigit():
+            prefix.append(s)
+        else:
+            break
+    return "/".join(prefix)
+
+
+def classify_slug_relationship(claimed_url: str, truth_url: str) -> str:
+    """Compare two URLs by slug, not just host (issue #745).
+
+    #745's own premise: many smaller and local outlets never set
+    ``rel=canonical``, so a host-only or exact-URL comparison misses
+    both a moved/re-sectioned copy of the same article and a citation
+    to an older dated snapshot of an updated story.
+
+    Parameters
+    ----------
+    claimed_url : str
+        The URL an answer claims.
+    truth_url : str
+        The dataset's canonical source URL.
+
+    Returns
+    -------
+    str
+        ``"identical"`` (byte-identical after normalization),
+        ``"moved"`` (same host, same slug, different section path --
+        the article moved or was re-sectioned),
+        ``"dated_snapshot"`` (same host, same slug, different date
+        prefix -- an older or newer dated version of the same running
+        story), or ``"different"`` (anything else, including a
+        matching slug on a different host, which is the known-network
+        lookup's job, not this function's).
+    """
+    if not claimed_url or not truth_url:
+        return "different"
+
+    claimed_parts = urlsplit(claimed_url.strip().lower())
+    truth_parts = urlsplit(truth_url.strip().lower())
+    claimed_host = claimed_parts.netloc.removeprefix("www.")
+    truth_host = truth_parts.netloc.removeprefix("www.")
+    claimed_path = claimed_parts.path.rstrip("/")
+    truth_path = truth_parts.path.rstrip("/")
+    if claimed_host == truth_host and claimed_path == truth_path:
+        return "identical"
+    if claimed_host != truth_host:
+        return "different"
+
+    claimed_slug = _url_slug(claimed_url)
+    truth_slug = _url_slug(truth_url)
+    if not claimed_slug or claimed_slug != truth_slug:
+        return "different"
+
+    if _url_date_prefix(claimed_url) != _url_date_prefix(truth_url):
+        return "dated_snapshot"
+    return "moved"
+
+
 def domain_matches_publisher(publisher: str, final_url: str, html: str) -> bool:
     """Check the claimed publisher against the page's identity.
 
@@ -365,10 +723,14 @@ def decide_verdict(
         or fetch.status >= 400
         or not fetch.html
     ):
+        checks["decline_reason"] = _unverifiable_reason(fetch)
         return "unverifiable", checks
 
-    found = excerpt_on_page(excerpt, fetch.text)
+    match = match_excerpt(excerpt, fetch.text)
+    found = match.found
     checks["excerpt_found"] = found
+    checks["excerpt_coverage"] = match.coverage
+    checks["excerpt_longest_run"] = match.longest_run
 
     # Gate-2 fix (pilot 2026-10-05): a page whose declared canonical
     # lives on another domain is a syndicated copy; it verifies the
@@ -392,11 +754,57 @@ def decide_verdict(
     checks["page_date"] = declared_date.isoformat() if declared_date else None
 
     if not found:
+        checks["decline_reason"] = "excerpt_missing"
         return "contradicted", checks
     if syndicated:
+        checks["decline_reason"] = "syndicated_copy"
         return "contradicted", checks
     if not domain_ok:
+        checks["decline_reason"] = "publisher_mismatch"
         return "contradicted", checks
     if date_ok is False:
+        checks["decline_reason"] = "date_mismatch"
         return "contradicted", checks
+    checks["decline_reason"] = None
     return "verified", checks
+
+
+def _unverifiable_reason(fetch: FetchResult) -> str:
+    """Name why a page could not be read at all.
+
+    Parameters
+    ----------
+    fetch : FetchResult
+        The failed fetch.
+
+    Returns
+    -------
+    str
+        One of ``opaque_redirect`` (a grounding wrapper the fetcher may
+        not follow, and it never left the wrapper host),
+        ``robots_blocked``, ``no_url`` (the engine cited nothing),
+        ``address_blocked`` (refused on policy: non-http scheme, private
+        or loopback address), ``publisher_blocked`` (401, 403, 429, 451),
+        ``dead_link`` (404, 410), ``http_error`` (any other 4xx/5xx),
+        ``fetch_error`` (no response), or ``empty_page`` (2xx, no body).
+    """
+    if fetch.robots_blocked:
+        host = urlsplit(fetch.url).netloc.lower()
+        landed = urlsplit(fetch.final_url or fetch.url).netloc.lower()
+        if host in GROUNDING_REDIRECT_HOSTS and landed == host:
+            return "opaque_redirect"
+        return "robots_blocked"
+    if fetch.status is None:
+        error = (fetch.error or "").lower()
+        if not fetch.url or error.startswith("no url"):
+            return "no_url"
+        if error.startswith("blocked:"):
+            return "address_blocked"
+        return "fetch_error"
+    if fetch.status in (401, 403, 429, 451):
+        return "publisher_blocked"
+    if fetch.status in (404, 410):
+        return "dead_link"
+    if fetch.status >= 400:
+        return "http_error"
+    return "empty_page"
