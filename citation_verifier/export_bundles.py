@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict
 
-from citation_verifier.kernel import Inspector, extract_text_from_result
+from citation_verifier.kernel import open_board
 
 
 async def export_all(url: str, manifest_path: str, out_dir: str) -> int:
@@ -51,16 +51,11 @@ async def export_all(url: str, manifest_path: str, out_dir: str) -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     empty: list[str] = []
-    client = Inspector(connection_type="http")
-    async with client.connect(url=url):
+    async with open_board(url) as board:
         for case_id in cases:
-            if client.session is None:
-                raise RuntimeError("Not connected to Marcus")
-            result = await client.session.call_tool(
-                "export_case", arguments={"case_id": case_id}
+            bundle: Dict[str, Any] = await board.call(
+                "export_case", {"case_id": case_id}
             )
-            text = extract_text_from_result(result)
-            bundle: Dict[str, Any] = json.loads(text) if text else {}
             (out / f"{case_id}.json").write_text(
                 json.dumps(bundle, indent=1, ensure_ascii=False),
                 encoding="utf-8",

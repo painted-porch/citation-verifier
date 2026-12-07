@@ -11,7 +11,7 @@ page fetches go through the same cache Condition C replays, so both
 conditions see identical observations (protocol step 9).
 
 Run it AFTER the finder has drained the board's find tasks; see the
-phase order in ``tow_finder.py``'s docstring::
+phase order in ``finder.py``'s docstring::
 
     python -m citation_verifier.verifier \
         --url http://localhost:4777/mcp --project tow-smoke \

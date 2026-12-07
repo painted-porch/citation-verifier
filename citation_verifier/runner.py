@@ -62,7 +62,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
-from citation_verifier.kernel import Inspector, extract_text_from_result
+from citation_verifier.kernel import SEED_TIMEOUT, open_board
 
 # The study's query, verbatim from the Tow Center README, so the
 # finder sends exactly what the original engines received.
@@ -435,7 +435,7 @@ def build_seed_specs(
 
 
 async def call_marcus(url: str, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-    """Call one Marcus tool over HTTP MCP and parse its JSON reply.
+    """Call one Marcus tool over HTTP MCP and return its reply body.
 
     Parameters
     ----------
@@ -449,16 +449,17 @@ async def call_marcus(url: str, name: str, arguments: Dict[str, Any]) -> Dict[st
     Returns
     -------
     Dict[str, Any]
-        The reply body, or ``{}`` when the reply carried no text.
+        The reply body.
+
+    Raises
+    ------
+    BoardConnectionError
+        The server could not be reached; the message says why.
+    MarcusClientError
+        The call produced no readable reply.
     """
-    client = Inspector(connection_type="http")
-    async with client.connect(url=url):
-        if client.session is None:
-            raise RuntimeError("Not connected to Marcus")
-        result = await client.session.call_tool(name, arguments=arguments)
-    text = extract_text_from_result(result)
-    parsed = json.loads(text) if text else {}
-    return parsed if isinstance(parsed, dict) else {"result": parsed}
+    async with open_board(url, timeout=SEED_TIMEOUT) as board:
+        return await board.call(name, arguments)
 
 
 async def seed_cases(

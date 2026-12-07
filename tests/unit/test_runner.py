@@ -13,22 +13,31 @@ tested.
 Since issue #911 the cards reach the board over MCP only: one
 ``create_project`` call carrying every seed spec and the chain's K2
 task-type declaration (#909). These tests drive that call through a
-fake, record what the runner sends, and check it is exactly what the
-kernel's own seed-spec validator accepts. No board file is written.
+fake, record what the runner sends, and check it against
+``marcus_toolkit.seed``'s validators, the kernel's rules applied locally.
+The kernel's own validators are not importable here: this repository
+imports no kernel code (painted-porch/marcus#943). The free rehearsal in
+CI, run against the pinned kernel release, is where the kernel itself
+accepts or refuses the call. No board file is written.
 """
 
 import csv
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+from marcus_toolkit.seed import validate_specs, validate_task_type_registrations
 
-# ``pytest.ini`` puts ``extensions/citation_verifier`` on ``pythonpath``.
 from citation_verifier import runner as tow_runner
 
 pytestmark = pytest.mark.unit
+
+#: The evidence the kernel's approvals command (``python -m src.cli.approvals``
+#: in painted-porch/marcus, ``_decision_evidence``) sends when a person signs a
+#: case, as of kernel release v0.4.0. The rehearsal closes an approve card with
+#: that command, so a drift here fails it there.
+APPROVAL_EVIDENCE_FIELDS = {"decision", "approved_by", "decided_at"}
 
 COLUMNS = [
     "Tech Platform",
@@ -305,8 +314,6 @@ class TestTaskTypeRegistrations:
         """The required fields are the ones worker_common and the approvals CLI send."""
         from citation_verifier.worker_common import CLAIM_FIELDS
 
-        from src.cli.approvals import _decision_evidence
-
         reg = tow_runner.TASK_TYPE_REGISTRATIONS
         assert set(reg["find"]["evidence_schema"]["required"]) == set(CLAIM_FIELDS)
         assert set(reg["verify"]["evidence_schema"]["required"]) == {
@@ -314,14 +321,12 @@ class TestTaskTypeRegistrations:
             "checks",
         }
         assert set(reg["synthesize"]["evidence_schema"]["required"]) == {"answer"}
-        assert set(reg["approve"]["evidence_schema"]["required"]) <= set(
-            _decision_evidence("reviewer", "approved")
+        assert set(reg["approve"]["evidence_schema"]["required"]) <= (
+            APPROVAL_EVIDENCE_FIELDS
         )
 
-    def test_the_declaration_passes_the_kernels_own_validator(self) -> None:
-        """What the seeder sends is exactly what ``create_project`` accepts."""
-        from src.core.project_registry import validate_task_type_registrations
-
+    def test_the_declaration_passes_the_kernels_rules(self) -> None:
+        """What the seeder sends passes the toolkit's copy of the kernel's check."""
         validate_task_type_registrations(tow_runner.TASK_TYPE_REGISTRATIONS)
 
     def test_no_kernel_check_injection_is_requested(self) -> None:
@@ -371,16 +376,12 @@ class TestSeedingOverMcp:
         assert len(options["tasks"]) == 12
 
     @pytest.mark.asyncio
-    async def test_the_specs_pass_the_kernels_seed_validator(
-        self, tmp_path: Path
-    ) -> None:
-        """The runner sends what ``validate_seed_specs`` accepts, problem-free."""
-        from src.integrations.seeded_tasks import validate_seed_specs
-
+    async def test_the_specs_pass_the_kernels_seed_rules(self, tmp_path: Path) -> None:
+        """The runner sends specs the toolkit's copy of the kernel's rules accepts."""
         fake = _FakeMarcus()
         await self._seed(tmp_path, fake, approval_rate=1.0)
 
-        assert validate_seed_specs(fake.calls[0][1]["options"]["tasks"]) == []
+        validate_specs(fake.calls[0][1]["options"]["tasks"])
 
     @pytest.mark.asyncio
     async def test_dependencies_are_wired_by_name_within_the_call(

@@ -1,0 +1,19 @@
+# Environments and build output
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Study data never belongs here: the Tow Center dataset, the runner's
+# manifests and the raw audit bundles all carry its excerpts.
+*.csv
+*.csv.gpg
+*.tar.gz
+manifest*.json
+bundles/
+fetch-cache/
+data/

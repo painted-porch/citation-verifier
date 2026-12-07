@@ -1,8 +1,8 @@
 """
-The tests from ``tests/unit/experiments/test_dataset_leak_scan.py`` that
+The tests from ``tests/unit/test_dataset_leak_scan.py`` that
 start real processes (``git``, ``bash``, a shell). A unit test may not start
-one, so they live here, where the pull-request job ``Internal Integration
-Tests`` runs them (#1020).
+one, so they live here, where CI runs them on every pull request
+(painted-porch/marcus#1020).
 
 Tests for the Tow dataset leak scanner.
 
@@ -19,7 +19,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from runners.dataset_leak_scan import (
+
+from citation_verifier.dataset_leak_scan import (
     DatasetFacts,
     load_dataset,
     scan_ref,
@@ -130,7 +131,7 @@ class TestScanRef:
             ],
             check=True,
         )
-        import runners.dataset_leak_scan as module
+        import citation_verifier.dataset_leak_scan as module
 
         shown: list = []
         real_git = module._git

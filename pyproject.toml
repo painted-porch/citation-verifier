@@ -5,9 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "marcus-citation-verifier"
 version = "0.1.0"
-description = "The AI-citation verifier: a find -> verify -> approve -> synthesize chain run as a Marcus extension (ADR-0013 K11)"
+description = "The AI-citation verifier behind On the Record: a find -> verify -> approve -> synthesize chain run on a Marcus board"
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
-dependencies = ["marcus-ai"]
+dependencies = ["marcus-toolkit>=0.1.2,<0.2"]
 
 [project.scripts]
 tow-seed = "citation_verifier.runner:main"
@@ -19,6 +21,57 @@ tow-grade = "citation_verifier.grader:main"
 tow-condition-a = "citation_verifier.condition_a:main"
 tow-condition-c = "citation_verifier.condition_c:main"
 tow-rot-sweep = "citation_verifier.rot_sweep:main"
+tow-leak-scan = "citation_verifier.dataset_leak_scan:main"
 
 [tool.setuptools]
 packages = ["citation_verifier"]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "pytest-asyncio==1.5.0", "mypy==1.19.1", "black==26.3.0", "ruff==0.15.5"]
+
+[project.urls]
+Homepage = "https://marcus-ai.dev/on-the-record/"
+Kernel = "https://github.com/painted-porch/marcus"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--strict-markers"
+markers = [
+    "unit: isolated, all mocked, no process and no network",
+    "integration: starts a real local program (git)",
+    "internal: an integration test that needs nothing outside this machine",
+]
+
+[tool.black]
+line-length = 88
+target-version = ["py311"]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test docstrings name long scenarios; the code itself stays inside 88 columns.
+"tests/*" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["citation_verifier"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+strict_equality = true
+
+# marcus-toolkit ships no py.typed marker yet, so its annotations are not read.
+[[tool.mypy.overrides]]
+module = ["marcus_toolkit", "marcus_toolkit.*"]
+ignore_missing_imports = true

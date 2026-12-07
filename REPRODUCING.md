@@ -18,7 +18,7 @@ The live study, case by case, is at https://marcus-ai.dev/on-the-record/.
 **Dated note, 2026-11-05:** the table above is left exactly as published, scored under the rule in force when it was run.
 A board decision that day (Marcus Program, OPTION B) adopted a new rule for verifier v2 going forward: a citation confirmed as a faithful republication on a documented sister-site or wire-syndication network now scores as correct, not wrong, provided the claim's own date does not independently contradict the truth (a network match is not proof the cited article is the right one, so a wrong date still fails it).
 Re-scoring row B's result under that new rule would move it from about 12.1% to about 9.2% (4 of the 141 delivered answers), not from any change to the published numbers themselves.
-Run `tow_grader.py` with `--scoring-version v2` to see the new rule applied; the default (`v1`, what produced the table above) never changes.
+Run `python -m citation_verifier.grader` with `--scoring-version v2` to see the new rule applied; the default (`v1`, what produced the table above) never changes.
 
 The wrong-answer rates are among answers actually delivered.
 A declined case is the system refusing to ship an unverifiable claim, not a wrong answer, and every decline carries its fetch receipts.
@@ -27,7 +27,7 @@ Across the four engines Marcus delivered 141 of 800 answers and declined the res
 The honest reading: this is sorting, not fixing.
 The engines invent just as many bad links in condition B as in condition A.
 Marcus catches them instead of delivering them, so no fabricated link reaches the reader, and every decision is on the record.
-The preregistration (issue #737) predicted that fewer than 5 percent of delivered answers would still be wrong, and set a separate line that a rate above 10 percent meant the verifier was being fooled and needed a second version.
+The preregistration (painted-porch/marcus#737) predicted that fewer than 5 percent of delivered answers would still be wrong, and set a separate line that a rate above 10 percent meant the verifier was being fooled and needed a second version.
 At 12.1 percent strict, both are crossed, so the hypothesis is reported as rejected.
 Inspecting all 17 wrong-delivered answers one by one found that most were legitimate republications the strict original-source standard rejects, not untrustworthy citations.
 Under a "can the reader trust and verify this" standard the genuine-failure rate is about 4.3 percent, and both numbers are reported, the strict 12.1 percent and the adjudicated 4.3 percent, rather than the flattering one alone.
@@ -39,18 +39,30 @@ Cross-engine cost is not comparable, because each provider counts the web conten
 ## Before you start
 
 1. **The dataset.** The study uses `GenAISearch_Data.csv`, 200 excerpts across 20 publishers. We do not redistribute it. Get it from the Tow Center and decrypt it locally; the passphrase is in their README. Do not commit the CSV, and do not commit the manifests the runner writes, because both contain the excerpts and answers.
-2. **Marcus installed.** Python 3.11 or newer, and a working Marcus checkout. See the project README for setup.
-3. **Engine API keys.** The run uses four engines: an OpenAI model, Google Gemini, Perplexity, and Anthropic Claude Haiku. The exact `--engines` keys are defined in `extensions/citation_verifier/citation_verifier/engines.py`. Grounded engines bill for web search or grounding separately from tokens; the runner now records those fees as `search_fee_usd` on every answer, so the cost log no longer undercounts OpenAI's search or Gemini's grounding the way the first full run did.
+2. **Marcus and this package installed.** Python 3.11 or newer.
+   The study runs on two pieces of software: the Marcus kernel, which holds the board and enforces its rules, and this package, which seeds the cases and runs the workers.
+   Clone the kernel at the release this repository pins, `git clone --branch v0.4.0 https://github.com/painted-porch/marcus.git`, and install it in its own environment with `pip install -e ./marcus`.
+   Install this package in a second environment with `pip install -e .` from this repository; it reaches the kernel only over MCP and needs none of its code.
+3. **Engine API keys.** The run uses four engines: an OpenAI model, Google Gemini, Perplexity, and Anthropic Claude Haiku. The exact `--engines` keys are defined in `citation_verifier/engines.py`. Grounded engines bill for web search or grounding separately from tokens; the runner now records those fees as `search_fee_usd` on every answer, so the cost log no longer undercounts OpenAI's search or Gemini's grounding the way the first full run did.
 4. **Cost.** A clean run of the full study costs about $35, roughly $0.18 per question across the four engines and the two paid conditions; our own run cost about $65 all-in, because pilots and re-running a rate-limit-flaky Gemini added overhead a clean run avoids. Gemini's grounding dominated, about $44 of the all-in total against a few cents of tokens, so grounded-engine fees are the thing to budget for. Conditions A and B each make roughly 800 paid engine calls (four engines times 200 questions); Condition C is free, because it only fetches pages. Get a cost estimate approved before running; the Condition A runner refuses to start without `--confirm-paid` for exactly this reason.
 
 ## The free rehearsal (start here)
 
-The citation verifier is a Marcus extension packaged under `extensions/citation_verifier/` (ADR-0013 K11).
-Every command below runs it by package name: either `pip install -e extensions/citation_verifier` once, or export `PYTHONPATH=extensions/citation_verifier` from the repository root.
+The citation verifier is a Marcus extension: a separate program that uses the Marcus kernel's board through MCP (Model Context Protocol, the wire protocol for the kernel's tools) and never imports kernel code.
+Every command below runs it by package name after `pip install -e .` in this repository.
 The console scripts `tow-seed`, `tow-finder`, `tow-verifier`, `tow-export`, `tow-redact`, `tow-grade`, `tow-condition-a`, `tow-condition-c` and `tow-rot-sweep` are the same entry points after the install.
 
 Every moving part runs end to end with a fake engine and zero API calls, so you can see the board enforce its rules before spending anything.
-The commands below were run as written on 2026-11-01: four cases, thirteen tasks, every one reached done, and each exported bundle named the finder, the verifier's checks, the refusals, and the human approval.
+The whole rehearsal is one script, which CI runs on every pull request against the pinned kernel release:
+
+```bash
+KERNEL_PYTHON=/path/to/kernel-env/bin/python EXT_PYTHON=/path/to/this-env/bin/python \
+  scripts/rehearsal.sh /path/to/marcus
+```
+
+It passes when the server reports its model off with no key, 13 of 13 cards reach done, 4 audit bundles are exported, and the server log shows no request to a paid model vendor.
+The commands below are the same steps by hand.
+They were last run on 2026-12-07 against kernel release `v0.4.0`: four cases, thirteen tasks, every one reached done, and each exported bundle named the finder, the verifier's checks, the refusals, and the human approval.
 
 ```bash
 EXP=~/marcus-experiments/tow/rehearsal && mkdir -p $EXP/run
@@ -60,8 +72,8 @@ EXP=~/marcus-experiments/tow/rehearsal && mkdir -p $EXP/run
 #    ai.enabled = false, ai.anthropic_api_key = "", features.context = false,
 #    transport.http_port = 4777.
 
-# 2. Start the server FROM THE REPO ROOT (persistence paths are cwd-relative)
-#    with every engine key stripped from its environment.
+# 2. Start the server FROM THE KERNEL CHECKOUT (persistence paths are
+#    cwd-relative), in the kernel's environment, with every engine key stripped.
 env -u OPENAI_API_KEY -u GEMINI_API_KEY -u PERPLEXITY_API_KEY -u CLAUDE_API_KEY -u ANTHROPIC_API_KEY \
   MARCUS_CONFIG=$EXP/config.json python -m src.marcus_mcp.server --http --all-tools
 
@@ -82,6 +94,8 @@ python -m citation_verifier.finder --url http://localhost:4777/mcp \
 python -m citation_verifier.verifier --url http://localhost:4777/mcp \
   --project $PROJECT --agent-id verifier-fetch-1 --vendor fetchcheck \
   --cache-dir $EXP/fetch-cache --idle-exits 3
+# The approvals command is the kernel's own tool for a person; run it from
+# the kernel checkout, in the kernel's environment.
 python -m src.cli.approvals --url http://localhost:4777/mcp --project $PROJECT \
   --reviewer you --decide approved
 python -m citation_verifier.verifier --url http://localhost:4777/mcp \
@@ -120,10 +134,12 @@ python -m citation_verifier.condition_a \
 
 **2. Condition B (paid), one board per engine.** The board never assigns work, so attribution comes from environment design: seed one project per finder vendor, and register only that vendor's finder plus a different-vendor verifier. Repeat this for each of the four engines, changing `--project` and `--manifest`.
 
-Start the Marcus server for the run on port 4777 first, which is the port the seeder, the workers and the export command below use (the server defaults to 4298, so set it explicitly):
+Start the Marcus server for the run on port 4777 first, which is the port the seeder, the workers and the export command below use.
+The server defaults to 4298 and reads its port only from `transport.http_port` in its config file; the `--port` flag is ignored (painted-porch/marcus#1046).
+So write a config with `"http_port": 4777` and start the server from the kernel checkout:
 
 ```
-./marcus start --http --port 4777
+MARCUS_CONFIG=/path/to/config.json python -m src.marcus_mcp.server --http --all-tools
 ```
 
 Then seed one project per engine against it:
@@ -160,22 +176,23 @@ python -m citation_verifier.condition_c \
     --out ~/marcus-experiments/tow/repro/condition-c.jsonl
 ```
 
-**4. Grade, label-blind.** The grader normalizes every answer from every condition into one record shape, assigns a blind id, shuffles with a fixed seed, and scores with one function that never sees the condition or the engine. It reads ground truth only from the manifests, which never touched the board. It emits the preregistered rates: confident-wrong, fabricated-URL, decline, correct, and cost per case. See `extensions/citation_verifier/citation_verifier/grader.py` for its arguments.
+**4. Grade, label-blind.** The grader normalizes every answer from every condition into one record shape, assigns a blind id, shuffles with a fixed seed, and scores with one function that never sees the condition or the engine. It reads ground truth only from the manifests, which never touched the board. It emits the preregistered rates: confident-wrong, fabricated-URL, decline, correct, and cost per case. See `citation_verifier/grader.py` for its arguments.
 
 ## Where to look in the code
 
 | File | Purpose |
 |---|---|
-| `extensions/citation_verifier/citation_verifier/runner.py` | Seeds Condition B cases onto a Marcus board over MCP, writes the ground-truth manifest |
-| `extensions/citation_verifier/citation_verifier/condition_a.py` | Condition A: each engine alone |
-| `extensions/citation_verifier/citation_verifier/condition_c.py` | Condition C: verifier-only control |
-| `extensions/citation_verifier/citation_verifier/checks.py` | The five deterministic checks (`decide_verdict`) |
-| `extensions/citation_verifier/citation_verifier/grader.py` | Label-blind grader, emits the preregistered rates |
-| `extensions/citation_verifier/citation_verifier/engines.py` | Engine adapters and the `--engines` keys |
-| `extensions/citation_verifier/citation_verifier/fetch.py` | The shared fetch cache used by B and C |
-| `extensions/citation_verifier/citation_verifier/export_bundles.py` | Exports one audit bundle per case |
-| `extensions/citation_verifier/citation_verifier/finder.py`, `tow_verifier.py` | The finder and verifier pull-loop workers |
-| `python -m src.cli.approvals` | The approvals CLI a human uses to sign the sampled cases |
+| `citation_verifier/runner.py` | Seeds Condition B cases onto a Marcus board over MCP, writes the ground-truth manifest |
+| `citation_verifier/condition_a.py` | Condition A: each engine alone |
+| `citation_verifier/condition_c.py` | Condition C: verifier-only control |
+| `citation_verifier/checks.py` | The five deterministic checks (`decide_verdict`) |
+| `citation_verifier/grader.py` | Label-blind grader, emits the preregistered rates |
+| `citation_verifier/engines.py` | Engine adapters and the `--engines` keys |
+| `citation_verifier/fetch.py` | The shared fetch cache used by B and C |
+| `citation_verifier/export_bundles.py` | Exports one audit bundle per case |
+| `citation_verifier/finder.py`, `citation_verifier/verifier.py` | The finder and verifier pull-loop workers |
+| `python -m src.cli.approvals` (in the kernel checkout) | The approvals CLI a human uses to sign the sampled cases |
+| `scripts/rehearsal.sh` | The free rehearsal, end to end against a real kernel server |
 
 ## The rules that keep it honest
 
@@ -205,11 +222,12 @@ python -m citation_verifier.condition_c \
 
 The dataset CSV, the manifests, and the raw audit bundles all contain the Tow excerpts and raw engine output. Never commit any of them. Keep every output under `~/marcus-experiments/`, never inside the repository. If you publish bundles, strip the excerpt text and raw engine prose first.
 The same rule covers test fixtures, documents, and web pages: not even a fragment of an excerpt, and not a ground-truth URL, because an agent that reads the source can decode anything a page encodes.
-Before committing, run `python dev-tools/experiments/runners/dataset_leak_scan.py` against your local dataset; it scans for excerpt fragments, encoded payloads, split URLs, and headlines, and reports file names only.
+Before committing, run `python -m citation_verifier.dataset_leak_scan` against your local dataset; it scans for excerpt fragments, encoded payloads, split URLs, and headlines, and reports file names only.
 The pre-commit hook `tow-dataset-leak-scan` runs it automatically whenever the dataset is present on your machine.
 
 ## Related
 
 - The live study and per-case evidence: https://marcus-ai.dev/on-the-record/
-- The detailed protocol lives in the runner docstrings listed above, and the preregistration is in the issue #737 history.
-- Issue #737 (On the Record and the System of Record that produced it)
+- The detailed protocol lives in the runner docstrings listed above, and the preregistration is in the history of painted-porch/marcus#737.
+- painted-porch/marcus#737 (On the Record and the System of Record that produced it)
+- The Marcus kernel: https://github.com/painted-porch/marcus

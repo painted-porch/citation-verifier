@@ -12,6 +12,7 @@ a verifier or record failure.
 from typing import Optional
 
 import pytest
+
 from citation_verifier.fetch import FetchResult
 from citation_verifier.rot_sweep import classify_fetch, summarize
 

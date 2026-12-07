@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+
 from citation_verifier.fetch import FetchCache, html_to_text
 
 pytestmark = pytest.mark.unit

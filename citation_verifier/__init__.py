@@ -8,5 +8,6 @@ deterministically (``checks``, ``fetch``), exports and redacts audit bundles,
 and carries the experiment's measurement tooling (``grader``,
 ``condition_a``, ``condition_c``, ``rot_sweep``, ``engines``).
 
-Every import of Marcus's own code goes through ``citation_verifier.kernel``.
+Everything it takes from Marcus comes through ``citation_verifier.kernel``: the
+marcus-toolkit MCP client, and no kernel code.
 """

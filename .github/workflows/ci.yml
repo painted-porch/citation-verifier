@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  # The Marcus kernel release this extension runs against. Move it on purpose,
+  # in its own pull request, with the rehearsal passing.
+  MARCUS_REF: v0.4.0
+
+jobs:
+  checks:
+    # Lint, types and tests in an environment with no kernel code at all.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev]"
+      - run: python -c "import src" 2>/dev/null && { echo "kernel code is importable; the checks would not prove the extension stands alone"; exit 1; } || true
+      - run: ruff check .
+      - run: black --check .
+      - run: mypy citation_verifier
+      - run: pytest -m unit
+      - run: pytest -m integration
+
+  rehearsal:
+    # The free rehearsal: a real kernel server at MARCUS_REF, the model off,
+    # a fake engine and an invented dataset. 13 of 13 cards, 4 bundles, 0 paid calls.
+    runs-on: ubuntu-latest
+    needs: [checks]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: painted-porch/marcus
+          ref: ${{ env.MARCUS_REF }}
+          path: marcus
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: command -v lsof || (sudo apt-get update -q && sudo apt-get install -y -q lsof)
+      - run: python -m venv "$RUNNER_TEMP/kernel-env" && "$RUNNER_TEMP/kernel-env/bin/pip" install -q -e ./marcus
+      - run: python -m venv "$RUNNER_TEMP/ext-env" && "$RUNNER_TEMP/ext-env/bin/pip" install -q -e .
+      - run: >-
+          KERNEL_PYTHON="$RUNNER_TEMP/kernel-env/bin/python"
+          EXT_PYTHON="$RUNNER_TEMP/ext-env/bin/python"
+          REHEARSAL_DIR="$RUNNER_TEMP/rehearsal"
+          scripts/rehearsal.sh ./marcus "$RUNNER_TEMP/rehearsal/RESULTS.md"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rehearsal
+          path: |
+            ${{ runner.temp }}/rehearsal/RESULTS.md
+            ${{ runner.temp }}/rehearsal/*/server.log

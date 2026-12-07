@@ -30,8 +30,8 @@ pull request.
 
 Usage::
 
-    python dev-tools/experiments/runners/dataset_leak_scan.py [paths...]
-    python dev-tools/experiments/runners/dataset_leak_scan.py --ref origin/develop
+    python -m citation_verifier.dataset_leak_scan [paths...]
+    python -m citation_verifier.dataset_leak_scan --ref origin/main
 
 Exit codes: 0 clean (or skipped because no dataset is present), 1 a
 leak was found, 2 the scan could not run as asked (dataset required
@@ -55,15 +55,7 @@ from pathlib import Path
 from typing import Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 from urllib.parse import unquote, urlsplit
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-# The tokenizer this scan shares with the verifier lives in the citation
-# extension (ADR-0013 K11), beside the kernel rather than inside it.
-EXTENSION_DIR = REPO_ROOT / "extensions" / "citation_verifier"
-for entry in (str(REPO_ROOT), str(EXTENSION_DIR)):
-    if entry not in sys.path:
-        sys.path.insert(0, entry)
-
-from citation_verifier.checks import words  # noqa: E402
+from citation_verifier.checks import words
 
 WINDOW = 6
 DEFAULT_DATASET = "~/marcus-experiments/tow/dataset/GenAISearch_Data.csv"

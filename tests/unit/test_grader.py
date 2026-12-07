@@ -14,6 +14,7 @@ rejoining on a blind id.
 from typing import Any, Dict, Optional
 
 import pytest
+
 from citation_verifier.grader import (
     AnswerRecord,
     blind_pool,

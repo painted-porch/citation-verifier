@@ -190,8 +190,8 @@ async def work_loop(
     handlers : Dict[str, Handler]
         Evidence builders keyed by ``task_type``.
     client : Any
-        Injected MCP client for tests; None constructs an Inspector
-        and connects to ``cfg.marcus_url``.
+        Injected board client for tests; None connects a
+        ``citation_verifier.kernel.BoardClient`` to ``cfg.marcus_url``.
 
     Returns
     -------
@@ -199,11 +199,10 @@ async def work_loop(
         Counters: completed, blocked, polls.
     """
     if client is None:
-        from citation_verifier.kernel import Inspector
+        from citation_verifier.kernel import open_board
 
-        inspector = Inspector(connection_type="http")
-        async with inspector.connect(url=cfg.marcus_url):
-            return await _loop_with_client(cfg, handlers, inspector)
+        async with open_board(cfg.marcus_url) as board:
+            return await _loop_with_client(cfg, handlers, board)
     return await _loop_with_client(cfg, handlers, client)
 
 

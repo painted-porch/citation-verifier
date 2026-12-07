@@ -11,6 +11,7 @@ identical observations. No test touches the network or any engine.
 from typing import Any, Optional
 
 import pytest
+
 from citation_verifier.condition_a import build_a_row
 from citation_verifier.condition_c import filter_answer
 from citation_verifier.engines import EngineAnswer

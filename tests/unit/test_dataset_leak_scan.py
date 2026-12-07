@@ -8,8 +8,7 @@ uses an invented dataset written to ``tmp_path``; no real excerpt
 appears here.
 
 The tests in this module that start real processes live in
-``tests/integration/local_processes/experiments/test_dataset_leak_scan.py``
-(#1020).
+``tests/integration/test_dataset_leak_scan.py`` (painted-porch/marcus#1020).
 """
 
 import base64
@@ -19,7 +18,8 @@ from unittest.mock import patch
 from urllib.parse import quote, quote_plus
 
 import pytest
-from runners.dataset_leak_scan import (
+
+from citation_verifier.dataset_leak_scan import (
     DatasetFacts,
     load_dataset,
     main,

@@ -15,6 +15,7 @@ from datetime import date
 from typing import List, Optional
 
 import pytest
+
 from citation_verifier.checks import (
     MIN_EXCERPT_COVERAGE,
     MIN_EXCERPT_RUN,

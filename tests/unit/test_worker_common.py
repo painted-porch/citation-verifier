@@ -13,6 +13,7 @@ import asyncio
 from typing import Any, Dict, List, Optional
 
 import pytest
+
 from citation_verifier.worker_common import (
     WorkerConfig,
     build_verify_evidence,
@@ -33,7 +34,7 @@ CLAIM_INPUTS = {
 
 
 class FakeClient:
-    """Scripted stand-in for the Inspector MCP client."""
+    """Scripted stand-in for ``citation_verifier.kernel.BoardClient``."""
 
     def __init__(self, offers: List[Optional[Dict[str, Any]]]) -> None:
         self.offers = list(offers)
