@@ -23,11 +23,24 @@
 set -euo pipefail
 KERNEL=$(cd "${1:?usage: rehearsal.sh <kernel checkout> [results file]}" && pwd)
 RESULTS=${2:-}
-KERNEL_PYTHON=${KERNEL_PYTHON:-python}
-EXT_PYTHON=${EXT_PYTHON:-python}
+# Absolute paths, because the run changes directory below: the results file
+# (its folder is created if missing) and any interpreter given as a relative
+# path, such as .venv/bin/python. A bare command name is looked up on PATH.
+if [ -n "$RESULTS" ]; then
+  mkdir -p "$(dirname "$RESULTS")"
+  RESULTS="$(cd "$(dirname "$RESULTS")" && pwd)/$(basename "$RESULTS")"
+fi
+absolute() { case "$1" in /*) echo "$1" ;; */*) echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" ;; *) command -v "$1" ;; esac; }
+KERNEL_PYTHON=$(absolute "${KERNEL_PYTHON:-python}")
+EXT_PYTHON=$(absolute "${EXT_PYTHON:-python}")
+
 BASE=${REHEARSAL_DIR:-${TMPDIR:-/tmp}}
-mkdir -p "$BASE"; EXP=$(mktemp -d "$BASE/exp.XXXXXX")
+mkdir -p "$BASE"; BASE=$(cd "$BASE" && pwd); EXP=$(mktemp -d "$BASE/exp.XXXXXX")
 REPO=$(cd "$(dirname "$0")/.." && pwd)
+# Run every extension command from the run's own directory. Python puts the
+# current directory on its import path, so a rehearsal started from inside a
+# kernel checkout would otherwise let the extension import kernel code.
+cd "$EXP"
 
 # A free port, checked, so a stray server from an earlier run can never answer for this one.
 PORT=$("$EXT_PYTHON" -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()")
