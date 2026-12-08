@@ -23,6 +23,7 @@ import pytest
 from citation_verifier.dataset_leak_scan import (
     DatasetFacts,
     load_dataset,
+    main,
     scan_ref,
 )
 
@@ -38,6 +39,12 @@ FAKE_URL = (
 
 
 FAKE_LABEL = "Coastal Ledger Perplexity"  # what the dataset's first column really holds
+
+
+@pytest.fixture(autouse=True)
+def no_real_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the default runs folder at an empty one, so no test reads real run records."""
+    monkeypatch.setenv("TOW_RUNS", str(tmp_path / "no-runs"))
 
 
 @pytest.fixture
@@ -145,3 +152,88 @@ class TestScanRef:
             scan_ref("HEAD", facts, repo=repo)
 
         assert not any(s.endswith("big.sqlite3") for s in shown)
+
+
+class TestScanHistory:
+    """``--history`` reads every version of every file and every message."""
+
+    ENV = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+    }
+
+    def _commit(self, repo: Path, message: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=self.ENV)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", message],
+            check=True,
+            env=self.ENV,
+        )
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> Path:
+        """A repository whose first commit held the excerpt and whose second removed it."""
+        repo = tmp_path / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=self.ENV)
+        (repo / "fixture.py").write_text(f'X = "{FAKE_EXCERPT}"\n', encoding="utf-8")
+        self._commit(repo, "add a fixture")
+        (repo / "fixture.py").write_text('X = "invented"\n', encoding="utf-8")
+        self._commit(repo, "replace the fixture")
+        return repo
+
+    def test_an_old_version_is_found_though_the_tip_is_clean(
+        self, repo: Path, dataset_csv: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A leak removed by a later commit is still in the history, and is reported."""
+        code = main(["--dataset", str(dataset_csv), "--history", str(repo)])
+        out = capsys.readouterr().out
+        assert (code, "fixture.py" in out, FAKE_EXCERPT in out) == (1, True, False)
+
+    def test_a_commit_message_is_found(
+        self, repo: Path, dataset_csv: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A message is as public as a file."""
+        (repo / "fixture.py").unlink()
+        self._commit(repo, f"note: {FAKE_EXCERPT}")
+        main(["--dataset", str(dataset_csv), "--history", str(repo)])
+        assert "commit message" in capsys.readouterr().out
+
+    def test_a_shallow_clone_is_refused(
+        self, repo: Path, dataset_csv: Path, tmp_path: Path
+    ) -> None:
+        """A clone missing history cannot be called clean."""
+        shallow = tmp_path / "shallow"
+        subprocess.run(
+            ["git", "clone", "-q", "--depth", "1", f"file://{repo}", str(shallow)],
+            check=True,
+            env=self.ENV,
+        )
+        assert main(["--dataset", str(dataset_csv), "--history", str(shallow)]) == 2
+
+    def test_a_text_file_later_renamed_to_an_image_is_still_scanned(
+        self, repo: Path, dataset_csv: Path
+    ) -> None:
+        """Codex on PR #3: a later ``.png`` name must not hide the older text version."""
+        (repo / "fixture.py").write_text(f'X = "{FAKE_EXCERPT}"\n', encoding="utf-8")
+        self._commit(repo, "the leak again")
+        subprocess.run(
+            ["git", "-C", str(repo), "mv", "fixture.py", "picture.png"],
+            check=True,
+            env=self.ENV,
+        )
+        self._commit(repo, "rename")
+        (repo / "fixture.py").write_text('X = "invented"\n', encoding="utf-8")
+        assert main(["--dataset", str(dataset_csv), "--history", str(repo)]) == 1
+
+    def test_history_from_a_subfolder_covers_the_whole_tree(
+        self, repo: Path, dataset_csv: Path
+    ) -> None:
+        """Codex on PR #3: run from a subfolder, the scan still reads the whole tree."""
+        sub = repo / "docs"
+        sub.mkdir()
+        (sub / "note.md").write_text("clean\n", encoding="utf-8")
+        self._commit(repo, "a subfolder")
+        assert main(["--dataset", str(dataset_csv), "--history", str(sub)]) == 1

@@ -59,12 +59,16 @@ The rules behind that door are in the kernel's [`docs/architecture/extension-con
 
 The Tow Center distributes its dataset encrypted to keep the excerpts away from AI crawlers.
 No excerpt, fragment, encoded copy or ground-truth URL may appear here: not in code, tests, documents or commit messages.
-Test fixtures use invented articles.
+The chatbots' answers are covered too, because a correct answer is the answer key.
+That means no run of a chatbot's answer that names a case, from the dataset or from our own runs, and no link that starts the way one case's correct or cited link starts.
+A real publisher's site with a real date and an invented ending still points at the article.
+Test fixtures use invented articles: an invented headline, and links dated 1999 or on an `.example` site.
 Before committing, run the scanner against your local copy of the dataset:
 
 ```bash
-python -m citation_verifier.dataset_leak_scan          # the working tree
+python -m citation_verifier.dataset_leak_scan             # the working tree
 python -m citation_verifier.dataset_leak_scan --ref HEAD
+python -m citation_verifier.dataset_leak_scan --history . # every version and every message
 ```
 
 `pre-commit install` runs it on every commit when the dataset is on your machine.

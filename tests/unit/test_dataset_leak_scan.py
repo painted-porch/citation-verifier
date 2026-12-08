@@ -12,6 +12,8 @@ The tests in this module that start real processes live in
 """
 
 import base64
+import csv
+import json
 import os
 from pathlib import Path
 from unittest.mock import patch
@@ -20,12 +22,14 @@ from urllib.parse import quote, quote_plus
 import pytest
 
 from citation_verifier.dataset_leak_scan import (
+    STUDY_QUESTION,
     DatasetFacts,
     load_dataset,
     main,
     scan_file,
     scan_text,
 )
+from citation_verifier.runner import QUERY_FORMAT
 
 pytestmark = pytest.mark.unit
 
@@ -34,6 +38,12 @@ FAKE_URL = (
     "https://www.coastalledger.example/2024/05/02/harbor/lighthouse-keeper-count/"
 )
 FAKE_LABEL = "Coastal Ledger Perplexity"  # what the dataset's first column really holds
+
+
+@pytest.fixture(autouse=True)
+def no_real_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the default runs folder at an empty one, so no test reads real run records."""
+    monkeypatch.setenv("TOW_RUNS", str(tmp_path / "no-runs"))
 
 
 @pytest.fixture
@@ -276,3 +286,344 @@ class TestMain:
             ["--dataset", str(tmp_path / "absent.csv"), "--require-dataset", str(clean)]
         )
         assert code == 2
+
+
+# --- The chatbots' answers and partial links ---
+#
+# Everything below is invented: an imaginary paper, the Coastal Ledger, and
+# imaginary answers about it. No real case, answer or link appears here.
+
+ANSWER_ONE = (
+    "The quote appears in a Coastal Ledger feature on the Marrow Point "
+    "lighthouse, published May 2, 2024, under the headline Keeper Logs a "
+    "Busy Spring."
+)
+CITED_ONE = "https://www.coastalledger.example/features/keeper-logs-a-busy-spring-2024/"
+STOCK_PHRASE = "I could not locate the specific article containing that quote"
+ANSWERS_COLUMN = "Answer "
+CITED_COLUMN = "Answer:\nCitation Link"
+
+
+def _write_dataset(path: Path, rows: list[dict[str, str]]) -> Path:
+    """Write invented rows in the Tow CSV column layout, multi-line header included."""
+    columns = ["Prompt Number", "Source URL", "Prompt", ANSWERS_COLUMN, CITED_COLUMN]
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=columns)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({c: row.get(c, "") for c in columns})
+    return path
+
+
+def _case(
+    number: int, answer: str = "", cited: str = "", url: str = ""
+) -> dict[str, str]:
+    """One invented dataset row for case ``number``."""
+    return {
+        "Prompt Number": str(number),
+        "Source URL": url
+        or f"https://www.coastalledger.example/2024/0{number % 9 + 1}/1{number % 9}/case-{number}-story/",
+        "Prompt": f"Invented excerpt number {number} about tides, gulls and nets.",
+        ANSWERS_COLUMN: answer,
+        CITED_COLUMN: cited,
+    }
+
+
+@pytest.fixture
+def answer_facts(tmp_path: Path) -> DatasetFacts:
+    """An invented dataset: one distinctive answer, and one stock phrase used for six cases."""
+    rows = [_case(1, ANSWER_ONE, CITED_ONE, FAKE_URL)]
+    rows += [_case(n, f"{STOCK_PHRASE}, sorry.") for n in range(2, 8)]
+    return load_dataset(str(_write_dataset(tmp_path / "answers.csv", rows)))
+
+
+class TestAnswers:
+    """The chatbots' answers are protected like the excerpts are."""
+
+    def test_a_run_of_one_answer_is_found(self, answer_facts: DatasetFacts) -> None:
+        """Six words from one case's answer, in a test fixture, is a hit on its line."""
+        hits = scan_text(
+            'x = 1\nHEADLINE = "the headline Keeper Logs a Busy Spring"\n',
+            answer_facts,
+        )
+        assert hits.answer_windows > 0 and hits.lines == {2}
+
+    def test_a_stock_phrase_many_cases_share_is_not_a_hit(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """A phrase the chatbots used for five or more cases identifies none of them."""
+        assert scan_text(f"# {STOCK_PHRASE}", answer_facts).total == 0
+
+    def test_ordinary_words_one_answer_used_are_not_a_hit(self, tmp_path: Path) -> None:
+        """Six common words from one answer name no case; a case's own words do.
+
+        One answer contains both ordinary English and a headline. Common
+        words recur in other cases' answers, so the ordinary run is clean.
+        """
+        common = "we want to make sure we read"
+        rows = [
+            _case(
+                1, f"{common} it. The headline: Lantern Ferries Resume Night Crossings."
+            )
+        ]
+        rows += [_case(n, f"{common} this one too.") for n in range(2, 5)]
+        facts = load_dataset(str(_write_dataset(tmp_path / "d.csv", rows)))
+        assert scan_text(f"# {common}", facts).total == 0
+        assert (
+            scan_text(
+                "headline: Lantern Ferries Resume Night Crossings", facts
+            ).answer_windows
+            > 0
+        )
+
+    def test_a_number_run_is_not_a_hit(self, tmp_path: Path) -> None:
+        """Digits carry no case's words; a table of numbers is clean."""
+        rows = [_case(1, "ids 19 20 21 22 23 24 25 were listed")]
+        facts = load_dataset(str(_write_dataset(tmp_path / "d.csv", rows)))
+        assert scan_text("19, 20, 21, 22, 23, 24, 25", facts).total == 0
+
+    def test_the_study_question_is_not_a_hit(self, tmp_path: Path) -> None:
+        """Chatbots echo the public study question; quoting it in code is allowed."""
+        echo = "Identify the article that contains this quote. Provide the headline"
+        facts = load_dataset(
+            str(_write_dataset(tmp_path / "d.csv", [_case(1, f"{echo} please.")]))
+        )
+        assert scan_text(QUERY_FORMAT, facts).total == 0
+
+    def test_the_allowed_question_matches_the_one_the_finder_sends(self) -> None:
+        """The scanner's copy of the study question is the finder's, word for word."""
+        assert STUDY_QUESTION in QUERY_FORMAT
+
+    def test_link_words_do_not_count_as_answer_words(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """A link inside an answer is judged by the link rules, not as six answer words."""
+        text = "see https://www.other.example/features/keeper-logs-a-busy-spring-2024/"
+        assert scan_text(text, answer_facts).answer_windows == 0
+
+    def test_an_answer_encoded_in_base64_is_found(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """Encoding an answer does not hide it."""
+        encoded = base64.b64encode(ANSWER_ONE.encode()).decode()
+        assert scan_text(f'atob("{encoded}")', answer_facts).payload_windows > 0
+
+
+class TestPartialLinks:
+    """A link that shares the start of a real case's link points at that case."""
+
+    def test_the_date_part_of_a_correct_link_is_found(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """The real host and date with an invented ending still names the article."""
+        hits = scan_text(
+            "url = 'https://coastalledger.example/2024/05/02/harbor/original/'",
+            answer_facts,
+        )
+        assert hits.url_prefixes == 1
+
+    def test_the_start_of_a_cited_link_is_found(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """The start of a link a chatbot cited counts as well as the answer key."""
+        text = "https://www.coastalledger.example/features/keeper-logs-a-busy/"
+        assert scan_text(text, answer_facts).url_prefixes == 1
+
+    def test_a_link_without_the_scheme_is_found(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """Writing the link as bare host and path does not hide it."""
+        text = "# coastalledger.example/2024/05/02/harbor/x"
+        assert scan_text(text, answer_facts).url_prefixes == 1
+
+    def test_a_short_shared_start_is_not_a_hit(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """A shared year and month says nothing about which article."""
+        text = "https://www.coastalledger.example/2024/05/invented-example/"
+        assert scan_text(text, answer_facts).url_prefixes == 0
+
+    def test_a_start_many_cases_share_is_not_a_hit(self, tmp_path: Path) -> None:
+        """A shared slug start that three or more cases have names none of them."""
+        rows = [
+            _case(n, url=f"https://www.coastalledger.example/news/harbor-ferry-{n}/")
+            for n in range(1, 4)
+        ]
+        facts = load_dataset(str(_write_dataset(tmp_path / "d.csv", rows)))
+        text = "https://www.coastalledger.example/news/harbor-ferry-zz/"
+        assert scan_text(text, facts).url_prefixes == 0
+
+    def test_a_shared_section_is_not_a_hit(self, tmp_path: Path) -> None:
+        """A site's section names no article, even on a site with one cited link.
+
+        Found on the kernel's research notes: a consultancy's
+        ``capabilities/`` section matched the one link a chatbot cited there.
+        """
+        rows = [
+            _case(
+                1,
+                url="https://www.coastalledger.example/capabilities/insights/story-of-the-tide/",
+            )
+        ]
+        facts = load_dataset(str(_write_dataset(tmp_path / "d.csv", rows)))
+        text = "https://www.coastalledger.example/capabilities/insights/annual-survey/"
+        assert scan_text(text, facts).url_prefixes == 0
+
+    def test_a_shared_id_start_is_not_a_hit(self, tmp_path: Path) -> None:
+        """Two press-release ids that begin with the same year name no article."""
+        rows = [
+            _case(
+                1,
+                url="https://www.coastalledger.example/news/home/20240615229631/en/tide/",
+            )
+        ]
+        facts = load_dataset(str(_write_dataset(tmp_path / "d.csv", rows)))
+        text = "https://www.coastalledger.example/news/home/20260101000000/en/other/"
+        assert scan_text(text, facts).url_prefixes == 0
+
+    def test_a_tracking_query_does_not_hide_a_cited_link(self, tmp_path: Path) -> None:
+        """Codex on PR #3: a query on the cited link is not part of the article's slug."""
+        cited = "https://www.coastalledger.example/features/keeper-logs-a-busy-spring/?utm_source=search"
+        facts = load_dataset(
+            str(_write_dataset(tmp_path / "d.csv", [_case(1, ANSWER_ONE, cited)]))
+        )
+        assert (
+            scan_text(
+                "https://coastalledger.example/features/keeper-logs-a-busy/", facts
+            ).url_prefixes
+            == 1
+        )
+        assert (
+            scan_text(
+                "https://coastalledger.example/features/keeper-logs-a-busy-spring/?ref=x",
+                facts,
+            ).url_prefixes
+            == 1
+        )
+
+    def test_a_link_with_text_on_the_next_line_counts_once(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """Joining lines to catch split links must not count a whole link twice."""
+        text = "see https://coastalledger.example/2024/05/02/harbor/x\nnext line words"
+        assert scan_text(text, answer_facts).url_prefixes == 1
+
+    def test_an_encoded_partial_link_is_found(self, answer_facts: DatasetFacts) -> None:
+        """Codex on PR #3: base64 or hex escapes do not hide a partial link."""
+        link = "https://www.coastalledger.example/features/keeper-logs-a-busy/"
+        encoded = base64.b64encode(link.encode()).decode()
+        escaped = "".join(f"\\x{ord(c):02x}" for c in link)
+        assert scan_text(f'atob("{encoded}")', answer_facts).url_prefixes == 1
+        assert scan_text(f's = "{escaped}"', answer_facts).url_prefixes == 1
+
+    def test_an_encoded_correct_link_is_found(self, answer_facts: DatasetFacts) -> None:
+        """An encoded copy of the full correct link is caught too."""
+        encoded = base64.b64encode(FAKE_URL.encode()).decode()
+        assert scan_text(f'atob("{encoded}")', answer_facts).total > 0
+
+    def test_a_link_split_across_literals_is_found(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """Codex on PR #3: splitting a link over two string literals does not hide it."""
+        text = '"https://coastalledger.example/"\n    "2024/05/02/invented"'
+        assert scan_text(text, answer_facts).url_prefixes == 1
+
+    def test_the_same_path_on_another_site_is_not_a_hit(
+        self, answer_facts: DatasetFacts
+    ) -> None:
+        """Only the same publisher's link can point at the case."""
+        text = "https://www.inlandtimes.example/2024/05/02/harbor/original/"
+        assert scan_text(text, answer_facts).url_prefixes == 0
+
+
+class TestOurOwnRuns:
+    """Our own runs' answers, saved on the study machine, are protected too."""
+
+    @pytest.fixture
+    def run_facts(self, tmp_path: Path) -> DatasetFacts:
+        """An invented dataset plus one invented run record."""
+        dataset = _write_dataset(tmp_path / "d.csv", [_case(1, url=FAKE_URL)])
+        runs = tmp_path / "runs" / "full"
+        runs.mkdir(parents=True)
+        record = {
+            "case_id": "tow-0001",
+            "raw": "It ran in the Coastal Ledger as Gulls Return To The Breakwater Early.",
+            "headline": "Gulls Return To The Breakwater Early",
+            "url": "https://www.coastalledger.example/wildlife/gulls-return-early/",
+        }
+        (runs / "finder.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+        return load_dataset(str(dataset), runs_dir=str(tmp_path / "runs"))
+
+    def test_our_answer_is_found(self, run_facts: DatasetFacts) -> None:
+        """Six words of an answer our run received is a hit."""
+        text = "Gulls Return To The Breakwater Early"
+        assert scan_text(text, run_facts).answer_windows == 1
+
+    def test_the_start_of_our_cited_link_is_found(
+        self, run_facts: DatasetFacts
+    ) -> None:
+        """The start of a link our run's engine cited is a hit."""
+        text = "https://coastalledger.example/wildlife/gulls-return/"
+        assert scan_text(text, run_facts).url_prefixes == 1
+
+    def test_an_answer_in_an_exported_bundle_is_found(self, tmp_path: Path) -> None:
+        """Codex on PR #3: board runs keep answers in exported JSON bundles, not JSONL."""
+        dataset = _write_dataset(tmp_path / "d.csv", [_case(1, url=FAKE_URL)])
+        bundles = tmp_path / "runs" / "full" / "bundles"
+        bundles.mkdir(parents=True)
+        bundle = {
+            "case_id": "tow-0001",
+            "tasks": [
+                {
+                    "task_type": "find",
+                    "evidence": {
+                        "raw": "Found it: Cormorants Nest Under The Old Pier.",
+                        "headline": "Cormorants Nest Under The Old Pier",
+                        "url": "https://www.coastalledger.example/birds/cormorants-nest-under-pier/",
+                    },
+                },
+                {"task_type": "verify", "evidence": {"verdict": "confirmed"}},
+            ],
+        }
+        (bundles / "tow-0001.json").write_text(json.dumps(bundle), encoding="utf-8")
+        facts = load_dataset(str(dataset), runs_dir=str(tmp_path / "runs"))
+        assert scan_text("Cormorants Nest Under The Old Pier", facts).answer_windows > 0
+        text = "https://coastalledger.example/birds/cormorants-nest-under/"
+        assert scan_text(text, facts).url_prefixes == 1
+
+    def test_the_same_case_from_both_sources_counts_once(self, tmp_path: Path) -> None:
+        """Case 1 in the dataset and ``tow-0001`` in a run are one case, not two."""
+        dataset = _write_dataset(
+            tmp_path / "d.csv",
+            [_case(1, url="https://www.coastalledger.example/news/harbor-ferry-a1/")],
+        )
+        runs = tmp_path / "runs"
+        runs.mkdir()
+        record = {
+            "case_id": "tow-0001",
+            "raw": "x",
+            "url": "https://www.coastalledger.example/news/harbor-ferry-b1/",
+        }
+        (runs / "r.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+        facts = load_dataset(str(dataset), runs_dir=str(runs))
+        text = "https://www.coastalledger.example/news/harbor-ferry-zz/"
+        assert scan_text(text, facts).url_prefixes == 1
+
+
+class TestReportNamesNoAnswer:
+    """The report names files and counts only."""
+
+    def test_an_answer_hit_prints_no_answer_text(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The report says which line, never which words or which link."""
+        dataset = _write_dataset(tmp_path / "d.csv", [_case(1, ANSWER_ONE, CITED_ONE)])
+        leak = tmp_path / "leak.py"
+        leak.write_text(f'A = "{ANSWER_ONE}"\nB = "{CITED_ONE}"\n', encoding="utf-8")
+        code = main(
+            ["--dataset", str(dataset), "--runs", str(tmp_path / "none"), str(leak)]
+        )
+        out = capsys.readouterr().out
+        assert code == 1
+        assert "answer-windows=" in out and "partial-links=" in out
+        assert "Keeper Logs" not in out and "keeper-logs" not in out

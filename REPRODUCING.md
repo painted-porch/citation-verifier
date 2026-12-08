@@ -222,7 +222,7 @@ python -m citation_verifier.condition_c \
 
 The dataset CSV, the manifests, and the raw audit bundles all contain the Tow excerpts and raw engine output. Never commit any of them. Keep every output under `~/marcus-experiments/`, never inside the repository. If you publish bundles, strip the excerpt text and raw engine prose first.
 The same rule covers test fixtures, documents, and web pages: not even a fragment of an excerpt, and not a ground-truth URL, because an agent that reads the source can decode anything a page encodes.
-Before committing, run `python -m citation_verifier.dataset_leak_scan` against your local dataset; it scans for excerpt fragments, encoded payloads, split URLs, and headlines, and reports file names only.
+Before committing, run `python -m citation_verifier.dataset_leak_scan` against your local dataset; it scans for excerpt fragments, runs of the chatbots' answers (the dataset's and your own runs'), encoded payloads, split URLs, and links that start like one case's link, and reports file names and line numbers only.
 The pre-commit hook `tow-dataset-leak-scan` runs it automatically whenever the dataset is present on your machine.
 
 ## Related
