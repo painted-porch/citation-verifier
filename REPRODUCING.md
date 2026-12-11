@@ -41,7 +41,7 @@ Cross-engine cost is not comparable, because each provider counts the web conten
 1. **The dataset.** The study uses `GenAISearch_Data.csv`, 200 excerpts across 20 publishers. We do not redistribute it. Get it from the Tow Center and decrypt it locally; the passphrase is in their README. Do not commit the CSV, and do not commit the manifests the runner writes, because both contain the excerpts and answers.
 2. **Marcus and this package installed.** Python 3.11 or newer.
    The study runs on two pieces of software: the Marcus kernel, which holds the board and enforces its rules, and this package, which seeds the cases and runs the workers.
-   Clone the kernel at the release this repository pins, `git clone --branch v0.4.0 https://github.com/painted-porch/marcus.git`, and install it in its own environment with `pip install -e ./marcus`.
+   Clone the kernel at the release this repository pins, `git clone --branch v0.4.2 https://github.com/painted-porch/marcus.git`, and install it in its own environment with `pip install -e ./marcus`.
    Install this package in a second environment with `pip install -e .` from this repository; it reaches the kernel only over MCP and needs none of its code.
 3. **Engine API keys.** The run uses four engines: an OpenAI model, Google Gemini, Perplexity, and Anthropic Claude Haiku. The exact `--engines` keys are defined in `citation_verifier/engines.py`. Grounded engines bill for web search or grounding separately from tokens; the runner now records those fees as `search_fee_usd` on every answer, so the cost log no longer undercounts OpenAI's search or Gemini's grounding the way the first full run did.
 4. **Cost.** A clean run of the full study costs about $35, roughly $0.18 per question across the four engines and the two paid conditions; our own run cost about $65 all-in, because pilots and re-running a rate-limit-flaky Gemini added overhead a clean run avoids. Gemini's grounding dominated, about $44 of the all-in total against a few cents of tokens, so grounded-engine fees are the thing to budget for. Conditions A and B each make roughly 800 paid engine calls (four engines times 200 questions); Condition C is free, because it only fetches pages. Get a cost estimate approved before running; the Condition A runner refuses to start without `--confirm-paid` for exactly this reason.
@@ -63,6 +63,7 @@ KERNEL_PYTHON=/path/to/kernel-env/bin/python EXT_PYTHON=/path/to/this-env/bin/py
 It passes when the server reports its model off with no key, 13 of 13 cards reach done, 4 audit bundles are exported, and the server log shows no request to a paid model vendor.
 The commands below are the same steps by hand.
 They were last run on 2026-12-07 against kernel release `v0.4.0`: four cases, thirteen tasks, every one reached done, and each exported bundle named the finder, the verifier's checks, the refusals, and the human approval.
+The script itself passed on 2026-12-11 against kernel release `v0.4.2`, the release this repository pins now.
 
 ```bash
 EXP=~/marcus-experiments/tow/rehearsal && mkdir -p $EXP/run

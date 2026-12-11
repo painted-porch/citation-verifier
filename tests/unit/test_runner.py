@@ -35,7 +35,7 @@ pytestmark = pytest.mark.unit
 
 #: The evidence the kernel's approvals command (``python -m src.cli.approvals``
 #: in painted-porch/marcus, ``_decision_evidence``) sends when a person signs a
-#: case, as of kernel release v0.4.0. The rehearsal closes an approve card with
+#: case, as of kernel release v0.4.2. The rehearsal closes an approve card with
 #: that command, so a drift here fails it there.
 APPROVAL_EVIDENCE_FIELDS = {"decision", "approved_by", "decided_at"}
 

@@ -8,7 +8,7 @@ on:
 env:
   # The Marcus kernel release this extension runs against. Move it on purpose,
   # in its own pull request, with the rehearsal passing.
-  MARCUS_REF: v0.4.0
+  MARCUS_REF: v0.4.2
 
 jobs:
   checks:
