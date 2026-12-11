@@ -32,7 +32,7 @@ Clone it at the pinned release (below) and install it in its own environment; th
 
 ## Kernel release
 
-This repository pins Marcus kernel release **`v0.4.0`** (kernel contract 2.2.1, [`docs/architecture/kernel-contract.md`](https://github.com/painted-porch/marcus/blob/v0.4.0/docs/architecture/kernel-contract.md)).
+This repository pins Marcus kernel release **`v0.4.2`** (kernel contract 2.2.4, [`docs/architecture/kernel-contract.md`](https://github.com/painted-porch/marcus/blob/v0.4.2/docs/architecture/kernel-contract.md)).
 CI runs the free rehearsal against exactly that release on every pull request; the release is the `MARCUS_REF` line in `.github/workflows/ci.yml`.
 Move to a newer release on purpose, in its own pull request, with the rehearsal passing against it.
 
@@ -41,9 +41,9 @@ Move to a newer release on purpose, in its own pull request, with the rehearsal 
 Every moving part runs end to end with a fake engine, the model off and zero paid calls:
 
 ```bash
-git clone --branch v0.4.0 https://github.com/painted-porch/marcus.git ../marcus-kernel-v0.4.0
-python -m venv ../marcus-kernel-env && ../marcus-kernel-env/bin/pip install -e ../marcus-kernel-v0.4.0
-KERNEL_PYTHON=../marcus-kernel-env/bin/python EXT_PYTHON=.venv/bin/python scripts/rehearsal.sh ../marcus-kernel-v0.4.0
+git clone --branch v0.4.2 https://github.com/painted-porch/marcus.git ../marcus-kernel-v0.4.2
+python -m venv ../marcus-kernel-env && ../marcus-kernel-env/bin/pip install -e ../marcus-kernel-v0.4.2
+KERNEL_PYTHON=../marcus-kernel-env/bin/python EXT_PYTHON=.venv/bin/python scripts/rehearsal.sh ../marcus-kernel-v0.4.2
 ```
 
 It passes when the server reports its model off with no key, 13 of 13 cards are done, 4 bundles are exported, and the server log shows no request to a paid model vendor.
@@ -53,7 +53,7 @@ It passes when the server reports its model off with no key, 13 of 13 cards are 
 
 Only `citation_verifier/kernel.py` imports anything from Marcus, and what it imports is `marcus_toolkit.client` (`MarcusMCPClient` and `MarcusClientError`), nothing else.
 A guard test, `tests/unit/test_kernel_surface.py`, fails if any other module imports the toolkit, if anything imports kernel code, or if the list grows.
-The rules behind that door are in the kernel's [`docs/architecture/extension-contract.md`](https://github.com/painted-porch/marcus/blob/v0.4.0/docs/architecture/extension-contract.md).
+The rules behind that door are in the kernel's [`docs/architecture/extension-contract.md`](https://github.com/painted-porch/marcus/blob/v0.4.2/docs/architecture/extension-contract.md).
 
 ## The dataset never enters this repository
 
